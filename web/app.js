@@ -135,6 +135,7 @@ async function showStock(t) {
   api('/history?ticker=' + encodeURIComponent(t) + '&range=1y&interval=1d').then(h => { if (seq === loadSeq) { yearBars = h.bars; renderStats(); } }).catch(() => {});
   api('/research?ticker=' + encodeURIComponent(t)).then(r => {
     if (seq !== loadSeq) return; research = r; renderQuote(); renderStats(); renderAnalysts(r.analysts); renderEvents(r.calendar);
+    if (lastChart && lastChart.p === '1d' && lastChart.t === t) drawChart(lastChart); // add the prev-close line
     $('#news').innerHTML = newsHtml(r.news);
   }).catch(e => {
     if (seq !== loadSeq) return;
@@ -199,7 +200,7 @@ async function loadChart(t, p, seq) {
     const h = await api(`/history?ticker=${encodeURIComponent(t)}&range=${range}&interval=${interval}`);
     if (seq !== loadSeq || p !== period) return;
     if (p === '1d') { dayBars = h.bars; renderStats(); }
-    lastChart = { bars: h.bars, p, tz: h.timezone, cur: h.currency };
+    lastChart = { bars: h.bars, p, t, tz: h.timezone, cur: h.currency };
     drawChart(lastChart);
   } catch {
     if (seq === loadSeq) $('#chart').innerHTML = '<div class="chart-msg muted">Немає даних графіка.</div>';
@@ -275,10 +276,12 @@ function renderAnalysts(a) {
     const cur = research && research.price ? research.price.c : pt.current;
     const lo = Math.min(pt.low, cur || pt.low), hi = Math.max(pt.high, cur || pt.high), sp = hi - lo || 1;
     const pos = v => ((v - lo) / sp * 100).toFixed(1) + '%';
+    // Keep labels inside the card: anchor left/right near the ends instead of centering.
+    const lpos = v => { const q = (v - lo) / sp * 100; return `left:${q.toFixed(1)}%;transform:translateX(${q < 15 ? '0' : q > 85 ? '-100%' : '-50%'})`; };
     h += `<div class="target"><h2 style="margin:0">Цільова ціна на 12 міс.</h2>
       <div class="range"><div class="fill" style="left:${pos(pt.low)};right:${(100 - (pt.high - lo) / sp * 100).toFixed(1)}%"></div>
-        ${cur ? `<div class="mk" style="left:${pos(cur)};background:var(--fg)"></div><div class="lb t" style="left:${pos(cur)}">зараз ${smart(cur)}</div>` : ''}
-        <div class="mk" style="left:${pos(pt.mean)};background:var(--acc)"></div><div class="lb b" style="left:${pos(pt.mean)};color:var(--acc)">ціль ${smart(pt.mean)}</div>
+        ${cur ? `<div class="mk" style="left:${pos(cur)};background:var(--fg)"></div><div class="lb t" style="${lpos(cur)}">зараз ${smart(cur)}</div>` : ''}
+        <div class="mk" style="left:${pos(pt.mean)};background:var(--acc)"></div><div class="lb b" style="${lpos(pt.mean)};color:var(--acc)">ціль ${smart(pt.mean)}</div>
       </div>
       <div class="kv"><span class="muted">Середня ціль</span><b>${money(pt.mean, pt.currency)}</b></div>
       <div class="kv"><span class="muted">Потенціал</span><b class="${cls(pt.upsidePct)}">${pt.upsidePct >= 0 ? '+' : ''}${fmt(pt.upsidePct, 1)}%</b></div>
