@@ -11,6 +11,7 @@
 //   4. Shared helpers .............. fetchT, parseTicker, *Quote, getLivePrice, fetchCompanyInfo,
 //                                    wikiSummary, webSearch, yahoo* , resolveTickerByName
 //   5. Endpoint handlers ........... handleMarket / handlePrice / handleAnalyze / handleNews /
+//                                    handleAnalysts / handleResearch / handleHistory / handleMcp /
 //                                    handleMarketNews / handleCandle / handleChat / handleFx
 //   6. Small helpers ............... json / getToday / getDateDaysAgo
 //   7. Router ...................... export default { fetch } at the bottom
@@ -19,7 +20,7 @@
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, Mcp-Session-Id, Mcp-Protocol-Version',
 };
 
 // AI engine: Groq (OpenAI-compatible). gpt-oss-120b is the smart primary; on
@@ -148,24 +149,25 @@ const rateBuckets = new Map();
 const RATE_LIMIT = 20;        // max AI requests...
 const RATE_WINDOW = 60000;    // ...per minute per IP
 
-function rateLimited(request) {
+function rateLimited(request, bucket = 'ai', limit = RATE_LIMIT) {
   const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+  const key = bucket + ':' + ip;
   const now = Date.now();
-  const b = rateBuckets.get(ip);
+  const b = rateBuckets.get(key);
   if (!b || now - b.start > RATE_WINDOW) {
-    rateBuckets.set(ip, { start: now, count: 1 });
+    rateBuckets.set(key, { start: now, count: 1 });
     if (rateBuckets.size > 5000) rateBuckets.clear(); // memory guard
     return false;
   }
   b.count++;
-  return b.count > RATE_LIMIT;
+  return b.count > limit;
 }
 
 // Origin this Worker is currently answering on, recorded per invocation so
 // cache helpers that run far from the request can build a valid cache key.
 let SELF_ORIGIN = 'https://stock-ai-analyzer.chelb-dev.workers.dev';
 
-export default {
+const worker = {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') {
       return new Response(null, { headers: CORS });
@@ -238,8 +240,41 @@ export default {
       if (url.pathname === '/chat' && request.method === 'POST') {
         return await handleChat(request, env);
       }
-      if (url.pathname === '/news' && request.method === 'GET') {
-        return await handleNews(request, env);
+      // Website: opening the worker URL in a browser shows a simple lookup page.
+      if ((url.pathname === '/' || url.pathname === '/index.html') && request.method === 'GET') {
+        return new Response(SITE_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' } });
+      }
+      // OpenAPI spec — lets ChatGPT Actions / any HTTP tool-calling AI use the API.
+      if (url.pathname === '/openapi.json' && request.method === 'GET') {
+        return json(openApiSpec());
+      }
+      // Public data endpoints: per-IP limit so nobody can drain the Finnhub quota
+      // through us. Generous for people and assistants (edge cache absorbs repeats).
+      if (DATA_PATHS.has(url.pathname) && request.method === 'GET' && !INTERNAL_REQS.has(request) && rateLimited(request, 'data', 120)) {
+        return json({ error: 'Too many requests — please slow down / забагато запитів, зачекай хвилину' }, 429);
+      }
+      // MCP (Model Context Protocol) — lets Claude (or any MCP client) use this app.
+      if (url.pathname === '/mcp') {
+        return await handleMcp(request, env, ctx);
+      }
+      // Per-ticker news / analyst opinion / all-in-one research — edge-cached
+      // (news 5 min, analysts 1h, research 5 min, history 1 min) so repeat lookups are instant
+      // and Finnhub/Yahoo aren't hammered.
+      const CACHED_GETS = { '/news': [handleNews, 300], '/analysts': [handleAnalysts, 3600], '/research': [handleResearch, 300], '/history': [handleHistory, 60] };
+      if (CACHED_GETS[url.pathname] && request.method === 'GET') {
+        const [handler, ttl] = CACHED_GETS[url.pathname];
+        const cache = caches.default;
+        const cacheKey = new Request(url.toString());
+        const hit = await cache.match(cacheKey);
+        if (hit) return hit;
+        const res = await handler(request, env);
+        if (res.status === 200) {
+          const cacheable = new Response(res.body, res);
+          cacheable.headers.set('Cache-Control', 'public, max-age=' + ttl);
+          ctx.waitUntil(cache.put(cacheKey, cacheable.clone()));
+          return cacheable;
+        }
+        return res;
       }
       // AI news mood — one AI call per ticker, slow-moving, cache 30 min
       if (url.pathname === '/news-sentiment' && request.method === 'GET') {
@@ -298,6 +333,8 @@ export default {
     }
   },
 };
+export default worker;
+
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
@@ -1173,21 +1210,78 @@ Return ONLY this JSON structure (all text values in the language above EXCEPT "s
   return cacheable;
 }
 
-// ── /news?ticker=TSLA ────────────────────────────────────────────────────────
-// Shared fetch — used by /news and /news-sentiment so they never disagree.
-async function fetchCompanyNews(env, t) {
-  const res = await fetch(
-    `https://finnhub.io/api/v1/company-news?symbol=${encodeURIComponent(t)}&from=${getDateDaysAgo(7)}&to=${getToday()}&token=${env.FINNHUB_KEY}`
-  );
-  const raw = await res.json();
-  if (!Array.isArray(raw)) return [];
-  return raw.slice(0, 12).map(n => ({
-    headline: n.headline || '',
-    source:   n.source   || '',
-    url:      n.url      || '',
-    datetime: n.datetime || 0,
-    summary:  n.summary  ? n.summary.slice(0, 180) : '',
-  }));
+// ── /news?ticker=TSLA[&days=7&limit=12] ──────────────────────────────────────
+// Shared fetch — used by /news, /news-sentiment and /research so they never
+// disagree. Finnhub first (best US coverage); Finnhub's FREE tier has no TSX /
+// foreign news, so when it comes back empty we fall back to Yahoo's keyless
+// search feed (ENB.TO → tries ENB.TO, then ENB, then the company name — Yahoo
+// files Canadian-listed news under the US/base symbol or the name).
+// Optional `days` (1–30, default 7) and `limit` (1–30, default 12); defaults
+// match what the popup has always received.
+function newsItem(headline, source, url, datetime, summary) {
+  return {
+    headline: headline || '',
+    source:   source   || '',
+    url:      url      || '',
+    datetime: datetime || 0,
+    date:     datetime ? new Date(datetime * 1000).toISOString().slice(0, 10) : '',
+    summary:  summary ? String(summary).slice(0, 180) : '',
+  };
+}
+
+async function finnhubCompanyNews(env, t, days) {
+  try {
+    const res = await fetchT(
+      `https://finnhub.io/api/v1/company-news?symbol=${encodeURIComponent(t)}&from=${getDateDaysAgo(days)}&to=${getToday()}&token=${env.FINNHUB_KEY}`,
+      {}, 6000
+    );
+    if (!res.ok) return [];
+    const raw = await res.json();
+    if (!Array.isArray(raw)) return [];
+    return raw.map(n => newsItem(n.headline, n.source, n.url, n.datetime, n.summary));
+  } catch { return []; }
+}
+
+async function yahooNewsSearch(q, count) {
+  try {
+    const res = await fetchT(
+      `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&newsCount=${count}&quotesCount=0&enableFuzzyQuery=false`,
+      { headers: { 'User-Agent': YH_UA } }, 5000
+    );
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.news || [])
+      .filter(n => n.title && n.link)
+      .map(n => newsItem(n.title, n.publisher, n.link, n.providerPublishTime, ''));
+  } catch { return []; }
+}
+
+async function yahooCompanyNews(t, count) {
+  const tries = [t];
+  const base = t.includes('.') ? t.split('.')[0] : null;
+  if (base) tries.push(base);
+  for (const q of tries) {
+    const items = await yahooNewsSearch(q, count);
+    if (items.length) return items;
+  }
+  // Last resort: the company name (Yahoo chart meta carries it, keyless).
+  const yq = await yahooQuote(t);
+  if (yq && yq.name) return await yahooNewsSearch(yq.name, count);
+  return [];
+}
+
+async function fetchCompanyNews(env, t, opts = {}) {
+  const days  = Math.min(Math.max(parseInt(opts.days, 10)  || 7, 1), 30);
+  const limit = Math.min(Math.max(parseInt(opts.limit, 10) || 12, 1), 30);
+  let items = await finnhubCompanyNews(env, t, days);
+  if (!items.length) {
+    const cutoff = Date.now() / 1000 - days * 86400;
+    items = (await yahooCompanyNews(t, Math.max(limit, 10)))
+      .filter(n => !n.datetime || n.datetime >= cutoff);
+  }
+  return items
+    .sort((a, b) => (b.datetime || 0) - (a.datetime || 0))
+    .slice(0, limit);
 }
 
 async function handleNews(request, env) {
@@ -1195,8 +1289,429 @@ async function handleNews(request, env) {
   if (!parsed) return json({ error: 'Missing ticker' }, 400);
   const { t, isCrypto } = parsed;
   if (isCrypto) return json([]); // Finnhub free tier has no crypto news
-  try { return json(await fetchCompanyNews(env, t)); }
+  const sp = new URL(request.url).searchParams;
+  try { return json(await fetchCompanyNews(env, t, { days: sp.get('days'), limit: sp.get('limit') })); }
   catch (e) { return json([]); }
+}
+
+// ── /analysts?ticker=GLW ─────────────────────────────────────────────────────
+// Wall-Street opinion in one call, all from free sources:
+//   recommendation  latest buy/hold/sell counts (Finnhub, else Yahoo for TSX)
+//   trend           the last 4 monthly buckets, newest first (is it improving?)
+//   consensus       Yahoo's mean rating (1 = strong buy … 5 = strong sell) + key
+//   priceTarget     mean/median/high/low 12-month target, upside vs current price
+//   actions         latest individual upgrades/downgrades/target changes by firm
+// Finnhub's price-target and upgrade-downgrade endpoints are premium, so those
+// come from Yahoo quoteSummary (same crumb flow as yahooProfile). `missing`
+// lists whatever no free source had for this ticker (funds/indices: everything).
+async function yahooAnalystDetail(symbol) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const cr = await getYahooCrumb(attempt === 1);
+    if (!cr) return null;
+    try {
+      const url = `https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(symbol)}` +
+        `?modules=recommendationTrend,financialData,upgradeDowngradeHistory&crumb=${encodeURIComponent(cr.crumb)}`;
+      const res = await fetchT(url, { headers: { 'User-Agent': YH_UA, 'Cookie': cr.cookie } }, 6000);
+      if (res.status === 401) { yahooCrumb = null; continue; } // stale crumb — retry once
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data?.quoteSummary?.result?.[0] || null;
+    } catch { return null; }
+  }
+  return null;
+}
+
+function recBucket(b) {
+  if (!b) return null;
+  const r = {
+    period: b.period || '',
+    strongBuy: b.strongBuy || 0, buy: b.buy || 0, hold: b.hold || 0,
+    sell: b.sell || 0, strongSell: b.strongSell || 0,
+  };
+  r.total = r.strongBuy + r.buy + r.hold + r.sell + r.strongSell;
+  return r.total > 0 ? r : null;
+}
+
+const rawNum = v => (v && typeof v === 'object') ? (v.raw ?? null) : (typeof v === 'number' ? v : null);
+
+async function buildAnalysts(env, t) {
+  const [fhRes, y] = await Promise.all([
+    fetchT(`https://finnhub.io/api/v1/stock/recommendation?symbol=${encodeURIComponent(t)}&token=${env.FINNHUB_KEY}`, {}, 5000)
+      .then(r => r.ok ? r.json() : []).catch(() => []),
+    yahooAnalystDetail(t),
+  ]);
+
+  // Trend: Finnhub (US) is newest-first with real dates ("2026-12-01"); Yahoo
+  // uses relative periods ("0m", "-1m") and is the only source for TSX.
+  let trend = (Array.isArray(fhRes) ? fhRes : []).map(recBucket).filter(Boolean).slice(0, 4);
+  let trendSource = 'finnhub';
+  if (!trend.length) {
+    trend = ((y && y.recommendationTrend && y.recommendationTrend.trend) || []).map(recBucket).filter(Boolean).slice(0, 4);
+    trendSource = 'yahoo';
+  }
+
+  const fd = (y && y.financialData) || {};
+  const current = rawNum(fd.currentPrice);
+  const mean = rawNum(fd.targetMeanPrice);
+  const priceTarget = mean ? {
+    mean, median: rawNum(fd.targetMedianPrice),
+    high: rawNum(fd.targetHighPrice), low: rawNum(fd.targetLowPrice),
+    current, upsidePct: current ? Math.round((mean - current) / current * 1000) / 10 : null,
+    analysts: rawNum(fd.numberOfAnalystOpinions),
+    currency: fd.financialCurrency || null,
+  } : null;
+  const cMean = rawNum(fd.recommendationMean);
+  const consensus = (cMean || (fd.recommendationKey && fd.recommendationKey !== 'none')) ? {
+    key: fd.recommendationKey || null,   // strong_buy | buy | hold | underperform | sell
+    mean: cMean,                          // 1 = strong buy … 5 = strong sell
+    analysts: rawNum(fd.numberOfAnalystOpinions),
+  } : null;
+
+  const hist = (y && y.upgradeDowngradeHistory && y.upgradeDowngradeHistory.history) || [];
+  const actions = hist
+    .slice()
+    .sort((a, b) => (b.epochGradeDate || 0) - (a.epochGradeDate || 0))
+    .slice(0, 15)
+    .map(h => ({
+      date: h.epochGradeDate ? new Date(h.epochGradeDate * 1000).toISOString().slice(0, 10) : '',
+      firm: h.firm || '',
+      action: h.action || '',               // up | down | main(tained) | init | reit
+      from: h.fromGrade || '',
+      to: h.toGrade || '',
+      priceTargetAction: h.priceTargetAction || '',
+      priceTarget: h.currentPriceTarget || null,
+      priorPriceTarget: h.priorPriceTarget || null,
+    }));
+
+  const missing = [];
+  if (!trend.length) missing.push('recommendation');
+  if (!consensus) missing.push('consensus');
+  if (!priceTarget) missing.push('priceTarget');
+  if (!actions.length) missing.push('actions');
+
+  return {
+    ticker: t,
+    recommendation: trend[0] || null,
+    trend,
+    consensus,
+    priceTarget,
+    actions,
+    sources: { trend: trend.length ? trendSource : null, consensus: consensus ? 'yahoo' : null, priceTarget: priceTarget ? 'yahoo' : null, actions: actions.length ? 'yahoo' : null },
+    missing,
+  };
+}
+
+async function handleAnalysts(request, env) {
+  const parsed = parseTicker(request);
+  if (!parsed) return json({ error: 'Missing ticker' }, 400);
+  const { t, isCrypto } = parsed;
+  if (isCrypto) return json({ ticker: t, recommendation: null, trend: [], consensus: null, priceTarget: null, actions: [], missing: ['crypto has no analyst coverage'] });
+  return json(await buildAnalysts(env, t));
+}
+
+// ── /research?ticker=GLW ─────────────────────────────────────────────────────
+// Everything about one stock in a single GET — price, analysts, latest news and
+// upcoming events — so an assistant (or a script) can do stock research from
+// this app alone instead of hopping between sites. Each part fails soft (null).
+async function handleResearch(request, env) {
+  const parsed = parseTicker(request);
+  if (!parsed) return json({ error: 'Missing ticker' }, 400);
+  const { t, isCrypto } = parsed;
+  const sp = new URL(request.url).searchParams;
+  const [price, analysts, news, calendar] = await Promise.all([
+    getLivePrice(env, t).catch(() => null),
+    isCrypto ? null : buildAnalysts(env, t).catch(() => null),
+    isCrypto ? [] : fetchCompanyNews(env, t, { days: sp.get('days'), limit: sp.get('limit') || 8 }).catch(() => []),
+    isCrypto ? null : yahooCalendar(t).catch(() => null),
+  ]);
+  const p = price ? { ...price, dp: pctChange(price.c, price.pc) } : null;
+  if (!p && !(analysts && analysts.recommendation) && !news.length) {
+    return json({ error: 'Unknown ticker: ' + t + '. Check the symbol / Невідомий тікер.' }, 404);
+  }
+  return json({ ticker: t, time: Date.now(), price: p, analysts, news, calendar });
+}
+
+// ── Public API surface: rate-limited paths + OpenAPI spec ────────────────────
+// Requests the MCP tools route through the router: already counted against the
+// caller's /mcp limit, so they skip the data limit (they carry no client IP).
+const INTERNAL_REQS = new WeakSet();
+const DATA_PATHS = new Set(['/price', '/news', '/analysts', '/research', '/history', '/calendar', '/candle', '/fx', '/market', '/market-news', '/social', '/news-sentiment']);
+
+function openApiSpec() {
+  const ticker = { name: 'ticker', in: 'query', required: true, schema: { type: 'string' }, description: 'US "GLW", TSX "ENB.TO", crypto "BTC", or company name "INTEL"' };
+  const ok = d => ({ '200': { description: d, content: { 'application/json': { schema: { type: 'object', additionalProperties: true } } } } });
+  const okArr = d => ({ '200': { description: d, content: { 'application/json': { schema: { type: 'array', items: { type: 'object', additionalProperties: true } } } } } });
+  return {
+    openapi: '3.1.0',
+    info: { title: 'AI Stock Analyzer API', version: '3.1.0', description: 'Free live stock data: quotes, company news, analyst ratings and price targets, earnings calendar, price history. Also available as an MCP server at /mcp.' },
+    servers: [{ url: SELF_ORIGIN }],
+    paths: {
+      '/research': { get: { operationId: 'getResearch', summary: 'Price + analysts + news + calendar for one ticker (best first call)', parameters: [ticker], responses: ok('Research bundle') } },
+      '/price': { get: { operationId: 'getPrice', summary: 'Live quote (c price, pc prev close, dp % change, cur currency)', parameters: [ticker], responses: ok('Quote') } },
+      '/news': { get: { operationId: 'getNews', summary: 'Recent company news, newest first', parameters: [ticker,
+        { name: 'days', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 30 }, description: 'Look-back days (default 7)' },
+        { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 30 }, description: 'Max items (default 12)' }], responses: okArr('News items') } },
+      '/analysts': { get: { operationId: 'getAnalysts', summary: 'Analyst ratings, 4-month trend, consensus, 12-month price target, latest upgrades/downgrades', parameters: [ticker], responses: ok('Analyst opinion') } },
+      '/calendar': { get: { operationId: 'getCalendar', summary: 'Next earnings date, EPS estimate, ex-dividend date, dividend yield', parameters: [ticker], responses: ok('Calendar') } },
+      '/history': { get: { operationId: 'getPriceHistory', summary: 'Dated OHLCV bars', parameters: [ticker,
+        { name: 'range', in: 'query', schema: { type: 'string', enum: HISTORY_RANGES } },
+        { name: 'interval', in: 'query', schema: { type: 'string', enum: HISTORY_INTERVALS } }], responses: ok('Bars') } },
+      '/market': { get: { operationId: 'getMarket', summary: 'S&P 500, NASDAQ, Bitcoin, Gold snapshot', responses: ok('Market cards') } },
+      '/fx': { get: { operationId: 'getFxRate', summary: 'Rate from 1 USD to a currency', parameters: [{ name: 'to', in: 'query', required: true, schema: { type: 'string' } }], responses: ok('Rate') } },
+    },
+  };
+}
+
+// ── Website (GET /) — type a ticker, see price, analysts, news ───────────────
+const SITE_HTML = `<!doctype html>
+<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Stock Analyzer</title>
+<style>
+:root{--bg:#0f1115;--card:#171a21;--line:#262b36;--fg:#e8eaf0;--mut:#8b93a7;--up:#2fbf71;--down:#ef5350;--acc:#5b8cff}
+@media (prefers-color-scheme: light){:root{--bg:#f6f7fb;--card:#fff;--line:#e3e6ee;--fg:#141824;--mut:#5f6880;--acc:#2f62e6}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:860px;margin:0 auto;padding:24px 16px 48px}h1{font-size:22px;margin:0 0 4px}p.sub{color:var(--mut);margin:0 0 20px}
+form{display:flex;gap:8px;margin-bottom:20px}input{flex:1;min-width:0;padding:12px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:16px;text-transform:uppercase}
+button{padding:12px 18px;border:0;border-radius:10px;background:var(--acc);color:#fff;font-weight:600;font-size:15px;cursor:pointer}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}.card h2{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);margin:0 0 10px}
+.big{font-size:30px;font-weight:700}.up{color:var(--up)}.down{color:var(--down)}.mut{color:var(--mut)}
+.bar{display:flex;height:12px;border-radius:6px;overflow:hidden;margin:8px 0}.bar span{display:block}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.grid div b{display:block;font-size:18px}
+table{width:100%;border-collapse:collapse;font-size:14px}td{padding:6px 4px;border-top:1px solid var(--line);vertical-align:top}
+a{color:var(--acc);text-decoration:none}ul.news{list-style:none;margin:0;padding:0}ul.news li{padding:8px 0;border-top:1px solid var(--line)}
+footer{color:var(--mut);font-size:13px;margin-top:24px}code{background:var(--card);border:1px solid var(--line);padding:1px 5px;border-radius:5px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:-10px 0 20px}.chips a{padding:4px 10px;border:1px solid var(--line);border-radius:999px;font-size:13px}
+</style></head><body><main>
+<h1>📈 AI Stock Analyzer</h1><p class="sub">Ціна, думка аналітиків і новини по будь-якій акції (США, Канада .TO, крипто).</p>
+<form id="f"><input id="t" placeholder="Тікер, напр. GLW або ENB.TO" autocomplete="off" autofocus><button>Знайти</button></form>
+<div class="chips" id="chips"></div>
+<div id="out"></div>
+<footer>Для ШІ: MCP-сервер <code>/mcp</code> · OpenAPI <code>/openapi.json</code> · JSON: <code>/research?ticker=GLW</code>. Дані: Finnhub, Yahoo Finance. Не є фінансовою порадою.</footer>
+</main><script>
+const $=s=>document.querySelector(s),out=$('#out');
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const num=(v,d=2)=>v==null||isNaN(v)?'—':Number(v).toLocaleString('uk-UA',{minimumFractionDigits:d,maximumFractionDigits:d});
+const REC={strong_buy:'Активно купувати',buy:'Купувати',hold:'Тримати',underperform:'Гірше ринку',sell:'Продавати'};
+const ACT={up:'⬆ підвищив',down:'⬇ знизив',init:'🆕 почав покриття',main:'= підтвердив',reit:'= підтвердив'};
+['SNDK','GLW','ENB.TO','MSFT','NVDA','TD.TO'].forEach(x=>{const a=document.createElement('a');a.href='#'+x;a.textContent=x;$('#chips').appendChild(a)});
+async function go(t){t=t.trim().toUpperCase();if(!t)return;$('#t').value=t;if(location.hash!=='#'+t)history.replaceState(null,'','#'+t);
+out.innerHTML='<div class="card mut">Завантаження…</div>';
+try{const r=await fetch('/research?ticker='+encodeURIComponent(t));const d=await r.json();if(!r.ok||d.error)throw new Error(d.error||r.status);render(d)}
+catch(e){out.innerHTML='<div class="card">Не знайшов <b>'+esc(t)+'</b>. '+esc(e.message)+'</div>'}}
+function render(d){let h='';const p=d.price,a=d.analysts||{},cal=d.calendar;
+if(p){const cls=p.dp>=0?'up':'down';h+='<div class="card"><h2>'+esc(p.name||d.ticker)+' · '+esc(p.sym||d.ticker)+'</h2><span class="big">'+num(p.c)+' '+esc(p.cur||'')+'</span> <span class="'+cls+'">'+(p.dp>=0?'+':'')+num(p.dp)+'%</span><div class="mut">Попереднє закриття '+num(p.pc)+'</div></div>'}
+const rc=a.recommendation;if(rc){const T=rc.total,seg=[[rc.strongBuy,'#1b9e5a'],[rc.buy,'#2fbf71'],[rc.hold,'#c9a227'],[rc.sell,'#ef7d50'],[rc.strongSell,'#ef5350']];
+h+='<div class="card"><h2>Аналітики ('+T+')</h2>'+(a.consensus&&a.consensus.key?'<b>'+esc(REC[a.consensus.key]||a.consensus.key)+'</b>'+(a.consensus.mean?' <span class="mut">('+num(a.consensus.mean)+' з 5, де 1 = активно купувати)</span>':''):'')+
+'<div class="bar">'+seg.map(([n,c])=>n?'<span style="width:'+(n/T*100)+'%;background:'+c+'"></span>':'').join('')+'</div><div class="mut">Активно купувати '+rc.strongBuy+' · Купувати '+rc.buy+' · Тримати '+rc.hold+' · Продавати '+rc.sell+' · Активно продавати '+rc.strongSell+'</div>';
+const pt=a.priceTarget;if(pt)h+='<div class="grid" style="margin-top:12px"><div><span class="mut">Ціль (середня)</span><b>'+num(pt.mean)+'</b></div><div><span class="mut">Потенціал</span><b class="'+(pt.upsidePct>=0?'up':'down')+'">'+(pt.upsidePct>=0?'+':'')+num(pt.upsidePct,1)+'%</b></div><div><span class="mut">Мін / макс</span><b>'+num(pt.low,0)+' / '+num(pt.high,0)+'</b></div></div>';
+if(a.actions&&a.actions.length)h+='<table style="margin-top:12px">'+a.actions.slice(0,8).map(x=>'<tr><td class="mut">'+esc(x.date)+'</td><td><b>'+esc(x.firm)+'</b> '+esc(ACT[x.action]||x.action)+' '+esc(x.to)+(x.priceTarget?' · ціль '+num(x.priceTarget,0)+(x.priorPriceTarget?' (було '+num(x.priorPriceTarget,0)+')':''):'')+'</td></tr>').join('')+'</table>';
+h+='</div>'}
+if(cal&&(cal.earningsDate||cal.dividendYield!=null)){h+='<div class="card"><h2>Події</h2><div class="grid">'+(cal.earningsDate?'<div><span class="mut">Наступний звіт</span><b>'+new Date(cal.earningsDate*1000).toLocaleDateString('uk-UA')+'</b></div>':'')+(cal.dividendYield!=null?'<div><span class="mut">Дивіденди</span><b>'+num(cal.dividendYield*100)+'%</b></div>':'')+(cal.exDividendDate?'<div><span class="mut">Ex-dividend</span><b>'+new Date(cal.exDividendDate*1000).toLocaleDateString('uk-UA')+'</b></div>':'')+'</div></div>'}
+if(d.news&&d.news.length)h+='<div class="card"><h2>Новини</h2><ul class="news">'+d.news.map(n=>'<li><a href="'+esc(n.url)+'" target="_blank" rel="noopener">'+esc(n.headline)+'</a><div class="mut">'+esc(n.date)+' · '+esc(n.source)+'</div></li>').join('')+'</ul></div>';
+out.innerHTML=h||'<div class="card mut">Немає даних.</div>'}
+$('#f').onsubmit=e=>{e.preventDefault();go($('#t').value)};
+window.onhashchange=()=>go(decodeURIComponent(location.hash.slice(1)));
+if(location.hash.length>1)go(decodeURIComponent(location.hash.slice(1)));
+</script></body></html>`;
+
+// ── /history?ticker=SNDK&range=1mo&interval=1d ───────────────────────────────
+// Dated OHLCV bars (unlike /candle, which is closes only for the popup sparkline).
+// Intraday works too (interval=30m&range=5d). Yahoo chart API, keyless.
+const HISTORY_RANGES = ['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y', 'ytd', 'max'];
+const HISTORY_INTERVALS = ['5m', '15m', '30m', '60m', '1h', '1d', '1wk', '1mo'];
+
+async function handleHistory(request) {
+  const parsed = parseTicker(request);
+  if (!parsed) return json({ error: 'Missing ticker' }, 400);
+  const { t, isCrypto } = parsed;
+  const sp = new URL(request.url).searchParams;
+  const range = HISTORY_RANGES.includes(sp.get('range')) ? sp.get('range') : '1mo';
+  const interval = HISTORY_INTERVALS.includes(sp.get('interval')) ? sp.get('interval') : '1d';
+  const sym = isCrypto ? t + '-USD' : t;
+  try {
+    const res = await fetchT(
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=${interval}&range=${range}&includePrePost=false`,
+      { headers: { 'User-Agent': 'Mozilla/5.0' } }, 6000
+    );
+    if (!res.ok) return json({ error: 'no_data' }, 404);
+    const data = await res.json();
+    const r = data?.chart?.result?.[0];
+    const q = r?.indicators?.quote?.[0];
+    if (!r || !q || !Array.isArray(r.timestamp)) return json({ error: 'no_data' }, 404);
+    const meta = r.meta || {};
+    const div = meta.currency && YH_MINOR_UNIT[meta.currency] ? 100 : 1; // pence → pounds
+    const rnd = v => (v == null ? null : Math.round(v / div * 10000) / 10000);
+    const bars = r.timestamp.map((ts, i) => ({
+      t: new Date(ts * 1000).toISOString(),
+      o: rnd(q.open[i]), h: rnd(q.high[i]), l: rnd(q.low[i]), c: rnd(q.close[i]),
+      v: q.volume ? q.volume[i] : null,
+    })).filter(b => b.c != null);
+    return json({
+      ticker: t, range, interval,
+      currency: (div === 100 ? YH_MINOR_UNIT[meta.currency] : meta.currency) || null,
+      timezone: meta.exchangeTimezoneName || null,
+      bars,
+    });
+  } catch (e) {
+    return json({ error: 'no_data' }, 404);
+  }
+}
+
+// ── /mcp — Model Context Protocol server (Streamable HTTP, stateless) ────────
+// Add https://stock-ai-analyzer.chelb-dev.workers.dev/mcp as a custom connector
+// in Claude (Settings → Connectors) and Claude can call this app's data directly
+// — prices, news, analyst opinion, history — with no PC or browser involved.
+// JSON-RPC 2.0 over POST, plain JSON responses (no SSE stream, no sessions).
+// Tools call the same routes the popup uses (through the router), so they share
+// the edge cache and behaviour can never drift between the two.
+const MCP_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+const TICKER_PROP = { type: 'string', description: 'Stock symbol: US like "GLW", TSX like "ENB.TO", crypto like "BTC", or a company name like "INTEL".' };
+
+const MCP_TOOLS = [
+  {
+    name: 'get_price',
+    description: 'Live quote for a stock, ETF or crypto: price (c), previous close (pc), % change (dp), day high/low/open, currency (cur). Finnhub with Yahoo fallback; works for TSX (.TO).',
+    inputSchema: { type: 'object', properties: { ticker: TICKER_PROP }, required: ['ticker'] },
+    route: a => ['/price', { ticker: a.ticker }],
+  },
+  {
+    name: 'get_news',
+    description: 'Recent company news, newest first: date, headline, source, url, short summary. Finnhub, with Yahoo fallback for TSX/foreign listings.',
+    inputSchema: { type: 'object', properties: {
+      ticker: TICKER_PROP,
+      days: { type: 'integer', minimum: 1, maximum: 30, description: 'Look-back window in days (default 7).' },
+      limit: { type: 'integer', minimum: 1, maximum: 30, description: 'Max articles (default 12).' },
+    }, required: ['ticker'] },
+    route: a => ['/news', { ticker: a.ticker, days: a.days, limit: a.limit }],
+  },
+  {
+    name: 'get_analysts',
+    description: 'Wall-Street analyst opinion: latest strong buy/buy/hold/sell counts and 4-month trend, consensus rating (1 = strong buy … 5 = strong sell), 12-month price target (mean/median/high/low, % upside), latest upgrades/downgrades and target changes by firm. "missing" lists what no free source covers.',
+    inputSchema: { type: 'object', properties: { ticker: TICKER_PROP }, required: ['ticker'] },
+    route: a => ['/analysts', { ticker: a.ticker }],
+  },
+  {
+    name: 'get_research',
+    description: 'Everything about one stock in a single call: live price, analyst opinion, latest news and calendar (next earnings date, EPS estimate, dividend). Best first call for "what is going on with X?".',
+    inputSchema: { type: 'object', properties: { ticker: TICKER_PROP }, required: ['ticker'] },
+    route: a => ['/research', { ticker: a.ticker }],
+  },
+  {
+    name: 'get_calendar',
+    description: 'Upcoming events: next earnings date (unix seconds), EPS estimate, ex-dividend date, dividend yield (fraction).',
+    inputSchema: { type: 'object', properties: { ticker: TICKER_PROP }, required: ['ticker'] },
+    route: a => ['/calendar', { ticker: a.ticker }],
+  },
+  {
+    name: 'get_price_history',
+    description: 'Dated OHLCV bars (UTC ISO timestamps). Daily by default; intraday too, e.g. interval "30m" with range "5d".',
+    inputSchema: { type: 'object', properties: {
+      ticker: TICKER_PROP,
+      range: { type: 'string', enum: HISTORY_RANGES, description: 'Default "1mo".' },
+      interval: { type: 'string', enum: HISTORY_INTERVALS, description: 'Default "1d".' },
+    }, required: ['ticker'] },
+    route: a => ['/history', { ticker: a.ticker, range: a.range, interval: a.interval }],
+  },
+  {
+    name: 'get_market_overview',
+    description: 'Market snapshot: S&P 500 (SPY), NASDAQ (QQQ), Bitcoin and Gold with % change, plus top general market headlines.',
+    inputSchema: { type: 'object', properties: {} },
+    multi: [() => ['/market', {}], () => ['/market-news', {}]],
+    keys: ['market', 'headlines'],
+  },
+  {
+    name: 'get_fx_rate',
+    description: 'Exchange rate from 1 USD to the given currency (e.g. CAD, EUR, UAH).',
+    inputSchema: { type: 'object', properties: { to: { type: 'string', description: 'Target currency code, e.g. "CAD".' } }, required: ['to'] },
+    route: a => ['/fx', { to: a.to }],
+  },
+];
+
+async function callRoute(env, ctx, path, params) {
+  const u = new URL(SELF_ORIGIN + path);
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, String(v));
+  const req = new Request(u.toString());
+  INTERNAL_REQS.add(req);
+  const res = await worker.fetch(req, env, ctx);
+  let body;
+  try { body = await res.json(); } catch { body = null; }
+  return { ok: res.status === 200 && !(body && body.error), status: res.status, body };
+}
+
+async function mcpCallTool(env, ctx, name, args) {
+  const tool = MCP_TOOLS.find(x => x.name === name);
+  if (!tool) return { error: { code: -32602, message: 'Unknown tool: ' + name } };
+  args = args || {};
+  for (const req of (tool.inputSchema.required || [])) {
+    if (args[req] === undefined || args[req] === '') {
+      return { result: { content: [{ type: 'text', text: 'Missing required argument: ' + req }], isError: true } };
+    }
+  }
+  let out, ok = true;
+  if (tool.multi) {
+    const parts = await Promise.all(tool.multi.map(f => { const [p, q] = f(args); return callRoute(env, ctx, p, q); }));
+    out = {};
+    parts.forEach((r, i) => { out[tool.keys[i]] = r.body; ok = ok && r.ok; });
+  } else {
+    const [p, q] = tool.route(args);
+    const r = await callRoute(env, ctx, p, q);
+    out = r.body; ok = r.ok;
+  }
+  return { result: { content: [{ type: 'text', text: JSON.stringify(out) }], isError: !ok } };
+}
+
+async function mcpHandleMessage(msg, env, ctx) {
+  if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+    return { jsonrpc: '2.0', id: (msg && msg.id) ?? null, error: { code: -32600, message: 'Invalid Request' } };
+  }
+  const isNotification = msg.id === undefined || msg.id === null;
+  const reply = r => isNotification ? null : { jsonrpc: '2.0', id: msg.id, ...r };
+  switch (msg.method) {
+    case 'initialize': {
+      const asked = msg.params && msg.params.protocolVersion;
+      return reply({ result: {
+        protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: 'ai-stock-analyzer', title: 'AI Stock Analyzer', version: '3.1.0' },
+        instructions: 'Live stock data: prices, company news, analyst ratings and price targets, earnings calendar, price history. Start with get_research for a full picture of one ticker. TSX tickers use the .TO suffix (ENB.TO).',
+      } });
+    }
+    case 'ping':
+      return reply({ result: {} });
+    case 'tools/list':
+      return reply({ result: { tools: MCP_TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) } });
+    case 'tools/call': {
+      const p = msg.params || {};
+      try { return reply(await mcpCallTool(env, ctx, p.name, p.arguments)); }
+      catch (e) { return reply({ result: { content: [{ type: 'text', text: 'Error: ' + (e && e.message || e) }], isError: true } }); }
+    }
+    case 'resources/list': return reply({ result: { resources: [] } });
+    case 'prompts/list':   return reply({ result: { prompts: [] } });
+    default:
+      if (msg.method.startsWith('notifications/')) return null;
+      return reply({ error: { code: -32601, message: 'Method not found: ' + msg.method } });
+  }
+}
+
+async function handleMcp(request, env, ctx) {
+  if (request.method === 'GET') {
+    // No server-initiated stream (stateless server) — spec says answer 405.
+    return new Response(null, { status: 405, headers: { ...CORS, 'Allow': 'POST' } });
+  }
+  if (request.method === 'DELETE') return new Response(null, { status: 204, headers: CORS });
+  if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+  if (rateLimited(request, 'mcp', 120)) {
+    return json({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Too many requests — slow down' } }, 429);
+  }
+  let body;
+  try { body = await request.json(); }
+  catch { return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400); }
+  if (Array.isArray(body)) {
+    const out = (await Promise.all(body.map(m => mcpHandleMessage(m, env, ctx)))).filter(Boolean);
+    return out.length ? json(out) : new Response(null, { status: 202, headers: CORS });
+  }
+  const out = await mcpHandleMessage(body, env, ctx);
+  return out ? json(out) : new Response(null, { status: 202, headers: CORS });
 }
 
 // ── /news-sentiment?ticker=TSLA ──────────────────────────────────────────────

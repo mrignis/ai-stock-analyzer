@@ -72,6 +72,26 @@ AI-powered Chrome extension for real-time stock & crypto analysis. **Completely 
 - **TradingView** — embedded interactive chart (iframe, no external script)
 - **Ollama web search + Wikipedia** — company background for the AI chat
 
+## 🔌 Worker API (public GET endpoints)
+
+Base URL: `https://stock-ai-analyzer.chelb-dev.workers.dev`. All take `?ticker=` (US like `GLW`, TSX like `ENB.TO`, or a company name like `INTEL`).
+
+| Endpoint | Returns |
+|---|---|
+| `/price` | live quote `{c, pc, dp, h, l, o, cur}` (Finnhub → Yahoo fallback) |
+| `/news` | recent company news `[{date, headline, source, url, summary}]` — optional `&days=1..30` (default 7), `&limit=1..30` (default 12). Finnhub, with Yahoo fallback for TSX/foreign |
+| `/analysts` | analyst opinion: latest buy/hold/sell counts + 4-month `trend`, `consensus` (1 = strong buy … 5 = sell), 12-month `priceTarget` (mean/median/high/low, upside %), latest `actions` (upgrades/downgrades/target changes by firm), `missing` |
+| `/research` | all-in-one: `price` + `analysts` + `news` + `calendar` (next earnings, dividend) |
+| `/calendar` | next earnings date, EPS estimate, ex-dividend date, dividend yield |
+| `/history` | dated OHLCV bars — `&range=1d..max` (default `1mo`), `&interval=5m..1mo` (default `1d`), intraday works |
+| `/candle` | daily price history |
+
+**For AI assistants**
+- **MCP server:** `https://stock-ai-analyzer.chelb-dev.workers.dev/mcp` (Streamable HTTP, no auth). Add it as a custom connector in Claude (Settings → Connectors → Add custom connector), ChatGPT (developer mode connectors), or any MCP client. Tools: `get_research`, `get_price`, `get_news`, `get_analysts`, `get_calendar`, `get_price_history`, `get_market_overview`, `get_fx_rate`.
+- **OpenAPI:** `/openapi.json` — import into ChatGPT GPT Actions or any OpenAPI tool runner.
+- **Website:** open the base URL in a browser for a ticker lookup page.
+- Data endpoints are limited to 120 requests/min per IP (AI endpoints 20/min) and edge-cached, to protect the free Finnhub quota.
+
 ## 🔒 Privacy
 
 - All data (watchlist, portfolio, history, conversations) stored **locally** in `chrome.storage`
