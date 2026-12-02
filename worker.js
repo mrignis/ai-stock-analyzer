@@ -240,10 +240,7 @@ const worker = {
       if (url.pathname === '/chat' && request.method === 'POST') {
         return await handleChat(request, env);
       }
-      // Website: opening the worker URL in a browser shows a simple lookup page.
-      if ((url.pathname === '/' || url.pathname === '/index.html') && request.method === 'GET') {
-        return new Response(SITE_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' } });
-      }
+      // Website (GET /, /app/) is static files from ./site — see wrangler.toml [assets].
       // OpenAPI spec — lets ChatGPT Actions / any HTTP tool-calling AI use the API.
       if (url.pathname === '/openapi.json' && request.method === 'GET') {
         return json(openApiSpec());
@@ -1462,57 +1459,6 @@ function openApiSpec() {
   };
 }
 
-// ── Website (GET /) — type a ticker, see price, analysts, news ───────────────
-const SITE_HTML = `<!doctype html>
-<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AI Stock Analyzer</title>
-<style>
-:root{--bg:#0f1115;--card:#171a21;--line:#262b36;--fg:#e8eaf0;--mut:#8b93a7;--up:#2fbf71;--down:#ef5350;--acc:#5b8cff}
-@media (prefers-color-scheme: light){:root{--bg:#f6f7fb;--card:#fff;--line:#e3e6ee;--fg:#141824;--mut:#5f6880;--acc:#2f62e6}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-main{max-width:860px;margin:0 auto;padding:24px 16px 48px}h1{font-size:22px;margin:0 0 4px}p.sub{color:var(--mut);margin:0 0 20px}
-form{display:flex;gap:8px;margin-bottom:20px}input{flex:1;min-width:0;padding:12px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:16px;text-transform:uppercase}
-button{padding:12px 18px;border:0;border-radius:10px;background:var(--acc);color:#fff;font-weight:600;font-size:15px;cursor:pointer}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}.card h2{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);margin:0 0 10px}
-.big{font-size:30px;font-weight:700}.up{color:var(--up)}.down{color:var(--down)}.mut{color:var(--mut)}
-.bar{display:flex;height:12px;border-radius:6px;overflow:hidden;margin:8px 0}.bar span{display:block}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.grid div b{display:block;font-size:18px}
-table{width:100%;border-collapse:collapse;font-size:14px}td{padding:6px 4px;border-top:1px solid var(--line);vertical-align:top}
-a{color:var(--acc);text-decoration:none}ul.news{list-style:none;margin:0;padding:0}ul.news li{padding:8px 0;border-top:1px solid var(--line)}
-footer{color:var(--mut);font-size:13px;margin-top:24px}code{background:var(--card);border:1px solid var(--line);padding:1px 5px;border-radius:5px}
-.chips{display:flex;flex-wrap:wrap;gap:6px;margin:-10px 0 20px}.chips a{padding:4px 10px;border:1px solid var(--line);border-radius:999px;font-size:13px}
-</style></head><body><main>
-<h1>📈 AI Stock Analyzer</h1><p class="sub">Ціна, думка аналітиків і новини по будь-якій акції (США, Канада .TO, крипто).</p>
-<form id="f"><input id="t" placeholder="Тікер, напр. GLW або ENB.TO" autocomplete="off" autofocus><button>Знайти</button></form>
-<div class="chips" id="chips"></div>
-<div id="out"></div>
-<footer>Для ШІ: MCP-сервер <code>/mcp</code> · OpenAPI <code>/openapi.json</code> · JSON: <code>/research?ticker=GLW</code>. Дані: Finnhub, Yahoo Finance. Не є фінансовою порадою.</footer>
-</main><script>
-const $=s=>document.querySelector(s),out=$('#out');
-const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const num=(v,d=2)=>v==null||isNaN(v)?'—':Number(v).toLocaleString('uk-UA',{minimumFractionDigits:d,maximumFractionDigits:d});
-const REC={strong_buy:'Активно купувати',buy:'Купувати',hold:'Тримати',underperform:'Гірше ринку',sell:'Продавати'};
-const ACT={up:'⬆ підвищив',down:'⬇ знизив',init:'🆕 почав покриття',main:'= підтвердив',reit:'= підтвердив'};
-['SNDK','GLW','ENB.TO','MSFT','NVDA','TD.TO'].forEach(x=>{const a=document.createElement('a');a.href='#'+x;a.textContent=x;$('#chips').appendChild(a)});
-async function go(t){t=t.trim().toUpperCase();if(!t)return;$('#t').value=t;if(location.hash!=='#'+t)history.replaceState(null,'','#'+t);
-out.innerHTML='<div class="card mut">Завантаження…</div>';
-try{const r=await fetch('/research?ticker='+encodeURIComponent(t));const d=await r.json();if(!r.ok||d.error)throw new Error(d.error||r.status);render(d)}
-catch(e){out.innerHTML='<div class="card">Не знайшов <b>'+esc(t)+'</b>. '+esc(e.message)+'</div>'}}
-function render(d){let h='';const p=d.price,a=d.analysts||{},cal=d.calendar;
-if(p){const cls=p.dp>=0?'up':'down';h+='<div class="card"><h2>'+esc(p.name||d.ticker)+' · '+esc(p.sym||d.ticker)+'</h2><span class="big">'+num(p.c)+' '+esc(p.cur||'')+'</span> <span class="'+cls+'">'+(p.dp>=0?'+':'')+num(p.dp)+'%</span><div class="mut">Попереднє закриття '+num(p.pc)+'</div></div>'}
-const rc=a.recommendation;if(rc){const T=rc.total,seg=[[rc.strongBuy,'#1b9e5a'],[rc.buy,'#2fbf71'],[rc.hold,'#c9a227'],[rc.sell,'#ef7d50'],[rc.strongSell,'#ef5350']];
-h+='<div class="card"><h2>Аналітики ('+T+')</h2>'+(a.consensus&&a.consensus.key?'<b>'+esc(REC[a.consensus.key]||a.consensus.key)+'</b>'+(a.consensus.mean?' <span class="mut">('+num(a.consensus.mean)+' з 5, де 1 = активно купувати)</span>':''):'')+
-'<div class="bar">'+seg.map(([n,c])=>n?'<span style="width:'+(n/T*100)+'%;background:'+c+'"></span>':'').join('')+'</div><div class="mut">Активно купувати '+rc.strongBuy+' · Купувати '+rc.buy+' · Тримати '+rc.hold+' · Продавати '+rc.sell+' · Активно продавати '+rc.strongSell+'</div>';
-const pt=a.priceTarget;if(pt)h+='<div class="grid" style="margin-top:12px"><div><span class="mut">Ціль (середня)</span><b>'+num(pt.mean)+'</b></div><div><span class="mut">Потенціал</span><b class="'+(pt.upsidePct>=0?'up':'down')+'">'+(pt.upsidePct>=0?'+':'')+num(pt.upsidePct,1)+'%</b></div><div><span class="mut">Мін / макс</span><b>'+num(pt.low,0)+' / '+num(pt.high,0)+'</b></div></div>';
-if(a.actions&&a.actions.length)h+='<table style="margin-top:12px">'+a.actions.slice(0,8).map(x=>'<tr><td class="mut">'+esc(x.date)+'</td><td><b>'+esc(x.firm)+'</b> '+esc(ACT[x.action]||x.action)+' '+esc(x.to)+(x.priceTarget?' · ціль '+num(x.priceTarget,0)+(x.priorPriceTarget?' (було '+num(x.priorPriceTarget,0)+')':''):'')+'</td></tr>').join('')+'</table>';
-h+='</div>'}
-if(cal&&(cal.earningsDate||cal.dividendYield!=null)){h+='<div class="card"><h2>Події</h2><div class="grid">'+(cal.earningsDate?'<div><span class="mut">Наступний звіт</span><b>'+new Date(cal.earningsDate*1000).toLocaleDateString('uk-UA')+'</b></div>':'')+(cal.dividendYield!=null?'<div><span class="mut">Дивіденди</span><b>'+num(cal.dividendYield*100)+'%</b></div>':'')+(cal.exDividendDate?'<div><span class="mut">Ex-dividend</span><b>'+new Date(cal.exDividendDate*1000).toLocaleDateString('uk-UA')+'</b></div>':'')+'</div></div>'}
-if(d.news&&d.news.length)h+='<div class="card"><h2>Новини</h2><ul class="news">'+d.news.map(n=>'<li><a href="'+esc(n.url)+'" target="_blank" rel="noopener">'+esc(n.headline)+'</a><div class="mut">'+esc(n.date)+' · '+esc(n.source)+'</div></li>').join('')+'</ul></div>';
-out.innerHTML=h||'<div class="card mut">Немає даних.</div>'}
-$('#f').onsubmit=e=>{e.preventDefault();go($('#t').value)};
-window.onhashchange=()=>go(decodeURIComponent(location.hash.slice(1)));
-if(location.hash.length>1)go(decodeURIComponent(location.hash.slice(1)));
-</script></body></html>`;
 
 // ── /history?ticker=SNDK&range=1mo&interval=1d ───────────────────────────────
 // Dated OHLCV bars (unlike /candle, which is closes only for the popup sparkline).

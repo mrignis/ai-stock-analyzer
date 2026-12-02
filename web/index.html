@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stock Analyzer</title>
+<meta name="description" content="Live stock prices, charts, analyst ratings, news and AI analysis.">
+<link rel="icon" href="/icon128.png">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-in">
+    <a class="logo" href="#" id="logo"><span class="logo-mark">📈</span><span>Stock&nbsp;Analyzer</span></a>
+    <nav class="nav">
+      <a href="#" id="nav-markets" class="pill">Ринки</a>
+      <a href="/app/?tab=1" class="pill" title="Портфель, сповіщення, порівняння, історія">Портфель і повний додаток</a>
+    </nav>
+    <form class="search" id="search-form" autocomplete="off">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+      <input id="search" placeholder="Пошук акцій, ETF, крипто: GLW, ENB.TO, Intel…" spellcheck="false">
+    </form>
+    <button class="icon-btn" id="theme-btn" title="Світла / темна тема" aria-label="Тема">◐</button>
+  </div>
+</header>
+
+<div class="strip-wrap"><div class="strip" id="strip"></div></div>
+
+<main class="wrap">
+  <!-- Home: market overview -->
+  <section id="home" hidden>
+    <h1 class="h1">Ринки сьогодні</h1>
+    <div class="market-grid" id="market-grid"></div>
+    <div class="cols">
+      <div class="card"><h2>Головні новини ринку</h2><ul class="news" id="market-news"></ul></div>
+      <div class="card"><h2>Мій список</h2><div id="home-watch" class="watch-table"></div>
+        <p class="muted small">Додавай тікери зірочкою ☆ на сторінці акції. Список зберігається в цьому браузері.</p></div>
+    </div>
+  </section>
+
+  <!-- Stock page -->
+  <section id="stock" hidden>
+    <div class="cols cols-main">
+      <div>
+        <div class="quote-head">
+          <div>
+            <div class="q-sub" id="q-sub"></div>
+            <h1 class="q-name" id="q-name"></h1>
+            <div class="q-price-row"><span class="q-price" id="q-price">—</span><span class="q-chg" id="q-chg"></span></div>
+            <div class="q-time muted" id="q-time"></div>
+          </div>
+          <button class="follow" id="follow-btn">☆ Стежити</button>
+        </div>
+
+        <div class="card chart-card">
+          <div class="periods" id="periods">
+            <button data-p="1d" class="on">1Д</button><button data-p="5d">5Д</button><button data-p="1mo">1М</button><button data-p="6mo">6М</button><button data-p="ytd">YTD</button><button data-p="1y">1Р</button><button data-p="5y">5Р</button><button data-p="max">Макс</button>
+          </div>
+          <div class="chart" id="chart"><div class="chart-msg muted">Завантаження графіка…</div></div>
+          <div class="stats" id="stats"></div>
+        </div>
+
+        <div class="card" id="ai-card">
+          <div class="card-h"><h2>AI-аналіз</h2><span class="muted small" id="ai-note"></span></div>
+          <div id="ai-body" class="muted">Готую аналіз…</div>
+        </div>
+      </div>
+
+      <aside>
+        <div class="card" id="an-card"><h2>Думка аналітиків</h2><div id="an-body" class="muted">Завантаження…</div></div>
+        <div class="card" id="ev-card" hidden><h2>Події</h2><div id="ev-body"></div></div>
+        <div class="card"><h2>Новини</h2><ul class="news" id="news"></ul></div>
+      </aside>
+    </div>
+  </section>
+</main>
+
+<button class="chat-fab" id="chat-fab">💬 Запитати AI</button>
+<div class="chat" id="chat" hidden>
+  <div class="chat-h"><b>AI-помічник</b><span class="muted small">про будь-яку акцію</span><button class="icon-btn" id="chat-close" aria-label="Закрити">✕</button></div>
+  <div class="chat-log" id="chat-log"><div class="msg ai">Привіт! Спитай, наприклад: «Що з SNDK сьогодні?» або «Порівняй GLW і APH».</div></div>
+  <form class="chat-in" id="chat-form"><input id="chat-input" placeholder="Твоє питання…" autocomplete="off"><button>➤</button></form>
+</div>
+
+<footer class="foot wrap muted small">
+  Дані: Finnhub, Yahoo Finance · AI: Groq · Не є фінансовою порадою.
+  · Для ШІ-асистентів: <a href="/openapi.json">OpenAPI</a>, MCP-сервер <code>/mcp</code>
+</footer>
+<script src="/app.js"></script>
+</body>
+</html>

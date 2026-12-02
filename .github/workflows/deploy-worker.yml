@@ -19,6 +19,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Build website (./site)
+        run: node .github/build-web.mjs
       - name: Deploy to Cloudflare Workers
         run: npx --yes wrangler@4 deploy
         env:
