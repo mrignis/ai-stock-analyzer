@@ -1,8 +1,14 @@
 # 📈 AI Stock Analyzer
 
-AI-powered Chrome extension for real-time stock & crypto analysis. **Completely free — no setup, no API keys.**
+AI-powered stock & crypto analysis — a **website**, a **Chrome extension**, and an **API / MCP server for AI assistants**. **Completely free — no setup, no API keys.**
 
-![Version](https://img.shields.io/badge/version-3.0-green) ![License](https://img.shields.io/badge/license-MIT-blue) [![Chrome Web Store](https://img.shields.io/badge/Chrome%20Web%20Store-available-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/gmildjlnkoljdenbocapnkpllgkdombk)
+### 🌐 Website: [stock-ai-analyzer.chelb-dev.workers.dev](https://stock-ai-analyzer.chelb-dev.workers.dev)
+
+Live prices, interactive charts (1D…Max), 52-week stats, analyst ratings and price targets, latest bank upgrades/downgrades, news, AI analysis and AI chat. Open the full extension UI (portfolio, compare, history) on the web at [`/app/`](https://stock-ai-analyzer.chelb-dev.workers.dev/app/).
+
+![Website](docs/website.jpg)
+
+![Version](https://img.shields.io/badge/version-3.1-green) ![License](https://img.shields.io/badge/license-MIT-blue) [![Chrome Web Store](https://img.shields.io/badge/Chrome%20Web%20Store-available-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/gmildjlnkoljdenbocapnkpllgkdombk)
 
 ## ✨ Features
 
