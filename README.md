@@ -4,7 +4,7 @@ AI-powered stock & crypto analysis — a **website**, a **Chrome extension**, an
 
 ### 🌐 Website: [stock-ai-analyzer.chelb-dev.workers.dev](https://stock-ai-analyzer.chelb-dev.workers.dev)
 
-Live prices, interactive charts (1D…Max), 52-week stats, analyst ratings and price targets, latest bank upgrades/downgrades, news, AI analysis and AI chat. Open the full extension UI (portfolio, compare, history) on the web at [`/app/`](https://stock-ai-analyzer.chelb-dev.workers.dev/app/).
+Live prices, real index levels, interactive charts (1D…Max), 52-week stats, analyst ratings and price targets, latest bank upgrades/downgrades, news, AI analysis and AI chat — plus a watchlist with price-target alerts, a portfolio (P&L in CAD or USD, JSON/CSV import & export), side-by-side compare and view history.
 
 ![Website](docs/website.jpg)
 
