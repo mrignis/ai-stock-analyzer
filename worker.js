@@ -1334,8 +1334,27 @@ function recBucket(b) {
 
 const rawNum = v => (v && typeof v === 'object') ? (v.raw ?? null) : (typeof v === 'number' ? v : null);
 
+// Stock splits in the last 2 years: [{ date (unix s), ratio }]. Yahoo's per-firm
+// upgrade/downgrade targets are NOT split-adjusted (SNDK 8:1 on 2026-11-19 left
+// "target 2400" next to an $88 price), so actions before a split get divided.
+async function yahooSplits(symbol) {
+  try {
+    const res = await fetchT(
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1mo&range=2y&events=split`,
+      { headers: { 'User-Agent': 'Mozilla/5.0' } }, 5000
+    );
+    if (!res.ok) return [];
+    const data = await res.json();
+    const sp = data?.chart?.result?.[0]?.events?.splits || {};
+    return Object.values(sp)
+      .filter(x => x && x.date && x.numerator > 0 && x.denominator > 0)
+      .map(x => ({ date: x.date, ratio: x.numerator / x.denominator }));
+  } catch { return []; }
+}
+
 async function buildAnalysts(env, t) {
-  const [fhRes, y] = await Promise.all([
+  const [splits, fhRes, y] = await Promise.all([
+    yahooSplits(t),
     fetchT(`https://finnhub.io/api/v1/stock/recommendation?symbol=${encodeURIComponent(t)}&token=${env.FINNHUB_KEY}`, {}, 5000)
       .then(r => r.ok ? r.json() : []).catch(() => []),
     yahooAnalystDetail(t),
@@ -1372,16 +1391,22 @@ async function buildAnalysts(env, t) {
     .slice()
     .sort((a, b) => (b.epochGradeDate || 0) - (a.epochGradeDate || 0))
     .slice(0, 15)
-    .map(h => ({
+    .map(h => {
+      // Product of every split ratio that happened AFTER this rating → divide.
+      const f = splits.filter(x => x.date > (h.epochGradeDate || 0)).reduce((m, x) => m * x.ratio, 1);
+      const adj = v => (v ? Math.round(v / f * 100) / 100 : null);
+      return {
       date: h.epochGradeDate ? new Date(h.epochGradeDate * 1000).toISOString().slice(0, 10) : '',
       firm: h.firm || '',
       action: h.action || '',               // up | down | main(tained) | init | reit
       from: h.fromGrade || '',
       to: h.toGrade || '',
       priceTargetAction: h.priceTargetAction || '',
-      priceTarget: h.currentPriceTarget || null,
-      priorPriceTarget: h.priorPriceTarget || null,
-    }));
+      priceTarget: adj(h.currentPriceTarget),
+      priorPriceTarget: adj(h.priorPriceTarget),
+      ...(f !== 1 ? { splitAdjusted: f } : {}),
+      };
+    });
 
   const missing = [];
   if (!trend.length) missing.push('recommendation');
@@ -1396,6 +1421,7 @@ async function buildAnalysts(env, t) {
     consensus,
     priceTarget,
     actions,
+    splits: splits.map(x => ({ date: new Date(x.date * 1000).toISOString().slice(0, 10), ratio: x.ratio })),
     sources: { trend: trend.length ? trendSource : null, consensus: consensus ? 'yahoo' : null, priceTarget: priceTarget ? 'yahoo' : null, actions: actions.length ? 'yahoo' : null },
     missing,
   };
