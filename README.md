@@ -8,7 +8,7 @@ Live prices, interactive charts (1D…Max), 52-week stats, analyst ratings and p
 
 ![Website](docs/website.jpg)
 
-![Version](https://img.shields.io/badge/version-3.0-green) ![License](https://img.shields.io/badge/license-MIT-blue) [![Chrome Web Store](https://img.shields.io/badge/Chrome%20Web%20Store-available-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/gmildjlnkoljdenbocapnkpllgkdombk)
+![Version](https://img.shields.io/badge/version-3.1-green) ![License](https://img.shields.io/badge/license-MIT-blue) [![Chrome Web Store](https://img.shields.io/badge/Chrome%20Web%20Store-available-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/gmildjlnkoljdenbocapnkpllgkdombk)
 
 ## ✨ Features
 
