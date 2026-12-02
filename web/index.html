@@ -12,9 +12,12 @@
 <header class="top">
   <div class="top-in">
     <a class="logo" href="#" id="logo"><span class="logo-mark">📈</span><span>Stock&nbsp;Analyzer</span></a>
-    <nav class="nav">
-      <a href="#" id="nav-markets" class="pill">Ринки</a>
-      <a href="/app/?tab=1" class="pill" title="Портфель, сповіщення, порівняння, історія">Портфель і повний додаток</a>
+    <nav class="nav" id="nav">
+      <a href="#/" data-r="home">Ринки</a>
+      <a href="#/watchlist" data-r="watchlist">Мій список</a>
+      <a href="#/portfolio" data-r="portfolio">Портфель</a>
+      <a href="#/compare" data-r="compare">Порівняти</a>
+      <a href="#/history" data-r="history">Історія</a>
     </nav>
     <form class="search" id="search-form" autocomplete="off">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
@@ -49,7 +52,7 @@
             <div class="q-price-row"><span class="q-price" id="q-price">—</span><span class="q-chg" id="q-chg"></span></div>
             <div class="q-time muted" id="q-time"></div>
           </div>
-          <button class="follow" id="follow-btn">☆ Стежити</button>
+          <div class="row-btns"><button class="follow" id="follow-btn">☆ Стежити</button><button class="follow" id="to-pf">+ Портфель</button><button class="follow" id="to-cmp">⇄ Порівняти</button></div>
         </div>
 
         <div class="card chart-card">
@@ -72,6 +75,44 @@
         <div class="card"><h2>Новини</h2><ul class="news" id="news"></ul></div>
       </aside>
     </div>
+  </section>
+  <!-- Watchlist with price targets -->
+  <section id="watchlist" hidden>
+    <div class="page-h"><h1 class="h1">Мій список</h1>
+      <form class="inline-form" id="wl-add"><input id="wl-t" placeholder="Додати тікер" autocomplete="off"><button class="btn">Додати</button></form></div>
+    <div class="card"><table class="tbl" id="wl-table"></table>
+      <p class="muted small" style="margin:12px 0 0">🎯 Ціль ціни: коли ціна перетне її, рядок підсвітиться (і прийде сповіщення браузера, якщо сайт відкритий і ти дозволиш). Зберігається в цьому браузері.</p></div>
+  </section>
+
+  <!-- Portfolio -->
+  <section id="portfolio" hidden>
+    <div class="page-h"><h1 class="h1">Портфель</h1>
+      <div class="row-btns"><button class="btn ghost" id="pf-export">⬇ Експорт</button><label class="btn ghost">⬆ Імпорт<input type="file" id="pf-import" accept=".json,.csv" hidden></label></div></div>
+    <div class="pf-sum" id="pf-sum"></div>
+    <div class="card">
+      <form class="pf-form" id="pf-form">
+        <input id="pf-t" placeholder="Тікер (GLW, ENB.TO)" autocomplete="off" required>
+        <input id="pf-n" placeholder="Кількість" inputmode="decimal" required>
+        <input id="pf-p" placeholder="Ціна купівлі" inputmode="decimal" required>
+        <input id="pf-d" type="date">
+        <button class="btn">+ Додати покупку</button>
+      </form>
+      <table class="tbl" id="pf-table"></table>
+    </div>
+    <p class="muted small">Портфель зберігається тільки в цьому браузері. Експорт робить резервну копію, Імпорт приймає її назад (або CSV: ticker,shares,price).</p>
+  </section>
+
+  <!-- Compare -->
+  <section id="compare" hidden>
+    <div class="page-h"><h1 class="h1">Порівняти</h1>
+      <form class="inline-form" id="cmp-form"><input id="cmp-a" placeholder="GLW" autocomplete="off"><span class="muted">vs</span><input id="cmp-b" placeholder="APH" autocomplete="off"><button class="btn">Порівняти</button></form></div>
+    <div id="cmp-out"></div>
+  </section>
+
+  <!-- History -->
+  <section id="history" hidden>
+    <div class="page-h"><h1 class="h1">Історія переглядів</h1><button class="btn ghost" id="hist-clear">Очистити</button></div>
+    <div class="card"><table class="tbl" id="hist-table"></table></div>
   </section>
 </main>
 

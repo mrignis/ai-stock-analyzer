@@ -3,7 +3,7 @@ main = "worker.js"
 compatibility_date = "2024-12-01"
 
 # Website: static files built into ./site by `node .github/build-web.mjs`
-# (finance site at /, full extension UI at /app/). Paths with no file fall
+# (finance site at /). Paths with no file fall
 # through to the worker (the API).
 [assets]
 directory = "./site"

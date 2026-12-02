@@ -240,7 +240,11 @@ const worker = {
       if (url.pathname === '/chat' && request.method === 'POST') {
         return await handleChat(request, env);
       }
-      // Website (GET /, /app/) is static files from ./site — see wrangler.toml [assets].
+      // Website (GET /) is static files from ./site — see wrangler.toml [assets].
+      // The old /app/ (extension popup on the web) became the site's own pages.
+      if (url.pathname === '/app' || url.pathname.startsWith('/app/')) {
+        return Response.redirect(url.origin + '/#/portfolio', 302);
+      }
       // OpenAPI spec — lets ChatGPT Actions / any HTTP tool-calling AI use the API.
       if (url.pathname === '/openapi.json' && request.method === 'GET') {
         return json(openApiSpec());
@@ -353,8 +357,9 @@ function parseTicker(request) {
   if (!raw) return null;
   // Reject junk early (200-char strings, <script>, spaces) before any upstream
   // fetch or the 6-exchange foreign probe — saves work and blocks query-string
-  // abuse. Real tickers/names are short and [A-Z0-9.-] only.
-  if (raw.length > 15 || !/^[A-Z0-9.\-]+$/.test(raw)) return null;
+  // abuse. Real tickers/names are short and [A-Z0-9.-] only — plus Yahoo's
+  // index (^GSPC) and futures (GC=F) forms, so the website can show real index levels.
+  if (raw.length > 15 || !/^\^?[A-Z0-9.\-]+(=F)?$/.test(raw)) return null;
   // Same name→ticker normalization /analyze does (INTEL→INTC, MICROSOFT→MSFT),
   // so /price answers a typed company name instead of a dead 0.
   const t = CRYPTO_NAMES[raw] || NAME_TO_TICKER[raw] || raw;
