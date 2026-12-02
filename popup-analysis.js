@@ -621,6 +621,7 @@ function renderResult(ticker, d, cachedAt) {
   // Forecast block also matches verdict color (was hardcoded green before)
   document.getElementById('r-forecast-box').style.cssText = colorStyle;
   renderAnalysts(d.analysts);
+  renderAnalystTargets(currentTicker);
   resetTradingView(); // collapse any prior ticker's full chart
   drawChartSimulated(d.dir, d.color); // placeholder until real candle data loads
   updateWatchBtn();
@@ -661,6 +662,49 @@ function renderAnalysts(a) {
       '<span style="color:var(--muted)">' + hold + ' ' + holdT + '</span>' +
       '<span style="color:var(--red)">' + sell + ' ' + sellT + '</span>' +
     '</div>';
+}
+
+// Price target + latest per-firm actions under the analyst bar. Non-blocking:
+// the core analysis renders first, this fills in from /analysts (edge-cached 1h)
+// and silently stays hidden when there's no coverage or the call fails.
+function renderAnalystTargets(ticker) {
+  var host = document.getElementById('r-analysts');
+  if (!host || !ticker) return;
+  var old = document.getElementById('r-analyst-targets');
+  if (old) old.remove();
+  fetch(WORKER_URL + '/analysts?ticker=' + encodeURIComponent(ticker))
+    .then(function(r) { return r.ok ? r.json() : null; })
+    .then(function(a) {
+      if (!a || ticker !== currentTicker) return; // user moved on to another ticker
+      var pt = a.priceTarget, acts = (a.actions || []).slice(0, 4);
+      if (!pt && !acts.length) return;
+      var esc = function(x) { return String(x == null ? '' : x).replace(/[&<>"']/g, function(c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+      var n = function(v, d) { return v == null ? '—' : Number(v).toFixed(d == null ? 2 : d); };
+      var cur = pt && pt.currency && pt.currency !== 'USD' ? ' ' + pt.currency : '';
+      var lab = 'font-family:var(--mono);font-size:9px;letter-spacing:0.08em;text-transform:uppercase;color:var(--muted)';
+      var html = '<div id="r-analyst-targets" style="margin-top:8px">';
+      if (pt) {
+        var up = pt.upsidePct;
+        html += '<div style="display:flex;gap:14px;flex-wrap:wrap;font-family:var(--mono);font-size:11px">' +
+          '<div><div style="' + lab + '">' + L('Ціль 12 міс', '12-mo target', 'Objectif 12 m') + '</div><b>' + n(pt.mean) + cur + '</b></div>' +
+          (up != null ? '<div><div style="' + lab + '">' + L('Потенціал', 'Upside', 'Potentiel') + '</div><b style="color:var(' + (up >= 0 ? '--green' : '--red') + ')">' + (up >= 0 ? '+' : '') + n(up, 1) + '%</b></div>' : '') +
+          '<div><div style="' + lab + '">' + L('Мін / макс', 'Low / high', 'Min / max') + '</div><b>' + n(pt.low, 0) + ' / ' + n(pt.high, 0) + '</b></div>' +
+        '</div>';
+      }
+      if (acts.length) {
+        var ACT = { up: L('↑ підвищив', '↑ upgrade', '↑ relève'), down: L('↓ знизив', '↓ downgrade', '↓ abaisse'), init: L('★ новий', '★ initiated', '★ initie'), main: '=', reit: '=' };
+        html += '<div style="' + lab + ';margin:8px 0 3px">' + L('Останні рішення банків', 'Latest analyst actions', 'Dernières actions des analystes') + '</div>' +
+          acts.map(function(x) {
+            return '<div style="font-size:11px;line-height:1.5;color:var(--dim)"><span style="font-family:var(--mono);color:var(--muted)">' + esc(x.date) + '</span> <b style="color:var(--text)">' + esc(x.firm) + '</b> ' +
+              esc(ACT[x.action] || x.action) + ' ' + esc(x.to) +
+              (x.priceTarget ? ' · ' + L('ціль', 'target', 'objectif') + ' ' + n(x.priceTarget, 0) + (x.priorPriceTarget ? ' (' + n(x.priorPriceTarget, 0) + ')' : '') : '') + '</div>';
+          }).join('');
+      }
+      html += '</div>';
+      host.style.display = 'block';
+      host.insertAdjacentHTML('beforeend', html);
+    })
+    .catch(function() { /* optional enrichment — never break the analysis */ });
 }
 
 // Chart functions (drawChartLine, fetchRealChart, drawChartFromPrices,

@@ -2,7 +2,13 @@ name = "stock-ai-analyzer"
 main = "worker.js"
 compatibility_date = "2024-12-01"
 
-# Deploy: wrangler deploy
+# Website: static files built into ./site by `node .github/build-web.mjs`
+# (finance site at /, full extension UI at /app/). Paths with no file fall
+# through to the worker (the API).
+[assets]
+directory = "./site"
+
+# Deploy: node .github/build-web.mjs && wrangler deploy
 # Set secrets (run once):
 #   wrangler secret put OLLAMA_API_KEY  ← ollama.com → Settings → API keys (free tier)
 #   wrangler secret put FINNHUB_KEY     ← finnhub.io → Dashboard → API Key (free)
