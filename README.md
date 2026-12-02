@@ -83,7 +83,14 @@ Base URL: `https://stock-ai-analyzer.chelb-dev.workers.dev`. All take `?ticker=`
 | `/analysts` | analyst opinion: latest buy/hold/sell counts + 4-month `trend`, `consensus` (1 = strong buy … 5 = sell), 12-month `priceTarget` (mean/median/high/low, upside %), latest `actions` (upgrades/downgrades/target changes by firm), `missing` |
 | `/research` | all-in-one: `price` + `analysts` + `news` + `calendar` (next earnings, dividend) |
 | `/calendar` | next earnings date, EPS estimate, ex-dividend date, dividend yield |
+| `/history` | dated OHLCV bars — `&range=1d..max` (default `1mo`), `&interval=5m..1mo` (default `1d`), intraday works |
 | `/candle` | daily price history |
+
+**For AI assistants**
+- **MCP server:** `https://stock-ai-analyzer.chelb-dev.workers.dev/mcp` (Streamable HTTP, no auth). Add it as a custom connector in Claude (Settings → Connectors → Add custom connector), ChatGPT (developer mode connectors), or any MCP client. Tools: `get_research`, `get_price`, `get_news`, `get_analysts`, `get_calendar`, `get_price_history`, `get_market_overview`, `get_fx_rate`.
+- **OpenAPI:** `/openapi.json` — import into ChatGPT GPT Actions or any OpenAPI tool runner.
+- **Website:** open the base URL in a browser for a ticker lookup page.
+- Data endpoints are limited to 120 requests/min per IP (AI endpoints 20/min) and edge-cached, to protect the free Finnhub quota.
 
 ## 🔒 Privacy
 
