@@ -11,6 +11,7 @@
 //   4. Shared helpers .............. fetchT, parseTicker, *Quote, getLivePrice, fetchCompanyInfo,
 //                                    wikiSummary, webSearch, yahoo* , resolveTickerByName
 //   5. Endpoint handlers ........... handleMarket / handlePrice / handleAnalyze / handleNews /
+//                                    handleAnalysts / handleResearch /
 //                                    handleMarketNews / handleCandle / handleChat / handleFx
 //   6. Small helpers ............... json / getToday / getDateDaysAgo
 //   7. Router ...................... export default { fetch } at the bottom
@@ -238,8 +239,24 @@ export default {
       if (url.pathname === '/chat' && request.method === 'POST') {
         return await handleChat(request, env);
       }
-      if (url.pathname === '/news' && request.method === 'GET') {
-        return await handleNews(request, env);
+      // Per-ticker news / analyst opinion / all-in-one research — edge-cached
+      // (news 5 min, analysts 1h, research 5 min) so repeat lookups are instant
+      // and Finnhub/Yahoo aren't hammered.
+      const CACHED_GETS = { '/news': [handleNews, 300], '/analysts': [handleAnalysts, 3600], '/research': [handleResearch, 300] };
+      if (CACHED_GETS[url.pathname] && request.method === 'GET') {
+        const [handler, ttl] = CACHED_GETS[url.pathname];
+        const cache = caches.default;
+        const cacheKey = new Request(url.toString());
+        const hit = await cache.match(cacheKey);
+        if (hit) return hit;
+        const res = await handler(request, env);
+        if (res.status === 200) {
+          const cacheable = new Response(res.body, res);
+          cacheable.headers.set('Cache-Control', 'public, max-age=' + ttl);
+          ctx.waitUntil(cache.put(cacheKey, cacheable.clone()));
+          return cacheable;
+        }
+        return res;
       }
       // AI news mood — one AI call per ticker, slow-moving, cache 30 min
       if (url.pathname === '/news-sentiment' && request.method === 'GET') {
@@ -1173,21 +1190,78 @@ Return ONLY this JSON structure (all text values in the language above EXCEPT "s
   return cacheable;
 }
 
-// ── /news?ticker=TSLA ────────────────────────────────────────────────────────
-// Shared fetch — used by /news and /news-sentiment so they never disagree.
-async function fetchCompanyNews(env, t) {
-  const res = await fetch(
-    `https://finnhub.io/api/v1/company-news?symbol=${encodeURIComponent(t)}&from=${getDateDaysAgo(7)}&to=${getToday()}&token=${env.FINNHUB_KEY}`
-  );
-  const raw = await res.json();
-  if (!Array.isArray(raw)) return [];
-  return raw.slice(0, 12).map(n => ({
-    headline: n.headline || '',
-    source:   n.source   || '',
-    url:      n.url      || '',
-    datetime: n.datetime || 0,
-    summary:  n.summary  ? n.summary.slice(0, 180) : '',
-  }));
+// ── /news?ticker=TSLA[&days=7&limit=12] ──────────────────────────────────────
+// Shared fetch — used by /news, /news-sentiment and /research so they never
+// disagree. Finnhub first (best US coverage); Finnhub's FREE tier has no TSX /
+// foreign news, so when it comes back empty we fall back to Yahoo's keyless
+// search feed (ENB.TO → tries ENB.TO, then ENB, then the company name — Yahoo
+// files Canadian-listed news under the US/base symbol or the name).
+// Optional `days` (1–30, default 7) and `limit` (1–30, default 12); defaults
+// match what the popup has always received.
+function newsItem(headline, source, url, datetime, summary) {
+  return {
+    headline: headline || '',
+    source:   source   || '',
+    url:      url      || '',
+    datetime: datetime || 0,
+    date:     datetime ? new Date(datetime * 1000).toISOString().slice(0, 10) : '',
+    summary:  summary ? String(summary).slice(0, 180) : '',
+  };
+}
+
+async function finnhubCompanyNews(env, t, days) {
+  try {
+    const res = await fetchT(
+      `https://finnhub.io/api/v1/company-news?symbol=${encodeURIComponent(t)}&from=${getDateDaysAgo(days)}&to=${getToday()}&token=${env.FINNHUB_KEY}`,
+      {}, 6000
+    );
+    if (!res.ok) return [];
+    const raw = await res.json();
+    if (!Array.isArray(raw)) return [];
+    return raw.map(n => newsItem(n.headline, n.source, n.url, n.datetime, n.summary));
+  } catch { return []; }
+}
+
+async function yahooNewsSearch(q, count) {
+  try {
+    const res = await fetchT(
+      `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&newsCount=${count}&quotesCount=0&enableFuzzyQuery=false`,
+      { headers: { 'User-Agent': YH_UA } }, 5000
+    );
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.news || [])
+      .filter(n => n.title && n.link)
+      .map(n => newsItem(n.title, n.publisher, n.link, n.providerPublishTime, ''));
+  } catch { return []; }
+}
+
+async function yahooCompanyNews(t, count) {
+  const tries = [t];
+  const base = t.includes('.') ? t.split('.')[0] : null;
+  if (base) tries.push(base);
+  for (const q of tries) {
+    const items = await yahooNewsSearch(q, count);
+    if (items.length) return items;
+  }
+  // Last resort: the company name (Yahoo chart meta carries it, keyless).
+  const yq = await yahooQuote(t);
+  if (yq && yq.name) return await yahooNewsSearch(yq.name, count);
+  return [];
+}
+
+async function fetchCompanyNews(env, t, opts = {}) {
+  const days  = Math.min(Math.max(parseInt(opts.days, 10)  || 7, 1), 30);
+  const limit = Math.min(Math.max(parseInt(opts.limit, 10) || 12, 1), 30);
+  let items = await finnhubCompanyNews(env, t, days);
+  if (!items.length) {
+    const cutoff = Date.now() / 1000 - days * 86400;
+    items = (await yahooCompanyNews(t, Math.max(limit, 10)))
+      .filter(n => !n.datetime || n.datetime >= cutoff);
+  }
+  return items
+    .sort((a, b) => (b.datetime || 0) - (a.datetime || 0))
+    .slice(0, limit);
 }
 
 async function handleNews(request, env) {
@@ -1195,8 +1269,146 @@ async function handleNews(request, env) {
   if (!parsed) return json({ error: 'Missing ticker' }, 400);
   const { t, isCrypto } = parsed;
   if (isCrypto) return json([]); // Finnhub free tier has no crypto news
-  try { return json(await fetchCompanyNews(env, t)); }
+  const sp = new URL(request.url).searchParams;
+  try { return json(await fetchCompanyNews(env, t, { days: sp.get('days'), limit: sp.get('limit') })); }
   catch (e) { return json([]); }
+}
+
+// ── /analysts?ticker=GLW ─────────────────────────────────────────────────────
+// Wall-Street opinion in one call, all from free sources:
+//   recommendation  latest buy/hold/sell counts (Finnhub, else Yahoo for TSX)
+//   trend           the last 4 monthly buckets, newest first (is it improving?)
+//   consensus       Yahoo's mean rating (1 = strong buy … 5 = strong sell) + key
+//   priceTarget     mean/median/high/low 12-month target, upside vs current price
+//   actions         latest individual upgrades/downgrades/target changes by firm
+// Finnhub's price-target and upgrade-downgrade endpoints are premium, so those
+// come from Yahoo quoteSummary (same crumb flow as yahooProfile). `missing`
+// lists whatever no free source had for this ticker (funds/indices: everything).
+async function yahooAnalystDetail(symbol) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const cr = await getYahooCrumb(attempt === 1);
+    if (!cr) return null;
+    try {
+      const url = `https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(symbol)}` +
+        `?modules=recommendationTrend,financialData,upgradeDowngradeHistory&crumb=${encodeURIComponent(cr.crumb)}`;
+      const res = await fetchT(url, { headers: { 'User-Agent': YH_UA, 'Cookie': cr.cookie } }, 6000);
+      if (res.status === 401) { yahooCrumb = null; continue; } // stale crumb — retry once
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data?.quoteSummary?.result?.[0] || null;
+    } catch { return null; }
+  }
+  return null;
+}
+
+function recBucket(b) {
+  if (!b) return null;
+  const r = {
+    period: b.period || '',
+    strongBuy: b.strongBuy || 0, buy: b.buy || 0, hold: b.hold || 0,
+    sell: b.sell || 0, strongSell: b.strongSell || 0,
+  };
+  r.total = r.strongBuy + r.buy + r.hold + r.sell + r.strongSell;
+  return r.total > 0 ? r : null;
+}
+
+const rawNum = v => (v && typeof v === 'object') ? (v.raw ?? null) : (typeof v === 'number' ? v : null);
+
+async function buildAnalysts(env, t) {
+  const [fhRes, y] = await Promise.all([
+    fetchT(`https://finnhub.io/api/v1/stock/recommendation?symbol=${encodeURIComponent(t)}&token=${env.FINNHUB_KEY}`, {}, 5000)
+      .then(r => r.ok ? r.json() : []).catch(() => []),
+    yahooAnalystDetail(t),
+  ]);
+
+  // Trend: Finnhub (US) is newest-first with real dates ("2026-12-01"); Yahoo
+  // uses relative periods ("0m", "-1m") and is the only source for TSX.
+  let trend = (Array.isArray(fhRes) ? fhRes : []).map(recBucket).filter(Boolean).slice(0, 4);
+  let trendSource = 'finnhub';
+  if (!trend.length) {
+    trend = ((y && y.recommendationTrend && y.recommendationTrend.trend) || []).map(recBucket).filter(Boolean).slice(0, 4);
+    trendSource = 'yahoo';
+  }
+
+  const fd = (y && y.financialData) || {};
+  const current = rawNum(fd.currentPrice);
+  const mean = rawNum(fd.targetMeanPrice);
+  const priceTarget = mean ? {
+    mean, median: rawNum(fd.targetMedianPrice),
+    high: rawNum(fd.targetHighPrice), low: rawNum(fd.targetLowPrice),
+    current, upsidePct: current ? Math.round((mean - current) / current * 1000) / 10 : null,
+    analysts: rawNum(fd.numberOfAnalystOpinions),
+    currency: fd.financialCurrency || null,
+  } : null;
+  const cMean = rawNum(fd.recommendationMean);
+  const consensus = (cMean || (fd.recommendationKey && fd.recommendationKey !== 'none')) ? {
+    key: fd.recommendationKey || null,   // strong_buy | buy | hold | underperform | sell
+    mean: cMean,                          // 1 = strong buy … 5 = strong sell
+    analysts: rawNum(fd.numberOfAnalystOpinions),
+  } : null;
+
+  const hist = (y && y.upgradeDowngradeHistory && y.upgradeDowngradeHistory.history) || [];
+  const actions = hist
+    .slice()
+    .sort((a, b) => (b.epochGradeDate || 0) - (a.epochGradeDate || 0))
+    .slice(0, 15)
+    .map(h => ({
+      date: h.epochGradeDate ? new Date(h.epochGradeDate * 1000).toISOString().slice(0, 10) : '',
+      firm: h.firm || '',
+      action: h.action || '',               // up | down | main(tained) | init | reit
+      from: h.fromGrade || '',
+      to: h.toGrade || '',
+      priceTargetAction: h.priceTargetAction || '',
+      priceTarget: h.currentPriceTarget || null,
+      priorPriceTarget: h.priorPriceTarget || null,
+    }));
+
+  const missing = [];
+  if (!trend.length) missing.push('recommendation');
+  if (!consensus) missing.push('consensus');
+  if (!priceTarget) missing.push('priceTarget');
+  if (!actions.length) missing.push('actions');
+
+  return {
+    ticker: t,
+    recommendation: trend[0] || null,
+    trend,
+    consensus,
+    priceTarget,
+    actions,
+    sources: { trend: trend.length ? trendSource : null, consensus: consensus ? 'yahoo' : null, priceTarget: priceTarget ? 'yahoo' : null, actions: actions.length ? 'yahoo' : null },
+    missing,
+  };
+}
+
+async function handleAnalysts(request, env) {
+  const parsed = parseTicker(request);
+  if (!parsed) return json({ error: 'Missing ticker' }, 400);
+  const { t, isCrypto } = parsed;
+  if (isCrypto) return json({ ticker: t, recommendation: null, trend: [], consensus: null, priceTarget: null, actions: [], missing: ['crypto has no analyst coverage'] });
+  return json(await buildAnalysts(env, t));
+}
+
+// ── /research?ticker=GLW ─────────────────────────────────────────────────────
+// Everything about one stock in a single GET — price, analysts, latest news and
+// upcoming events — so an assistant (or a script) can do stock research from
+// this app alone instead of hopping between sites. Each part fails soft (null).
+async function handleResearch(request, env) {
+  const parsed = parseTicker(request);
+  if (!parsed) return json({ error: 'Missing ticker' }, 400);
+  const { t, isCrypto } = parsed;
+  const sp = new URL(request.url).searchParams;
+  const [price, analysts, news, calendar] = await Promise.all([
+    getLivePrice(env, t).catch(() => null),
+    isCrypto ? null : buildAnalysts(env, t).catch(() => null),
+    isCrypto ? [] : fetchCompanyNews(env, t, { days: sp.get('days'), limit: sp.get('limit') || 8 }).catch(() => []),
+    isCrypto ? null : yahooCalendar(t).catch(() => null),
+  ]);
+  const p = price ? { ...price, dp: pctChange(price.c, price.pc) } : null;
+  if (!p && !(analysts && analysts.recommendation) && !news.length) {
+    return json({ error: 'Unknown ticker: ' + t + '. Check the symbol / Невідомий тікер.' }, 404);
+  }
+  return json({ ticker: t, time: Date.now(), price: p, analysts, news, calendar });
 }
 
 // ── /news-sentiment?ticker=TSLA ──────────────────────────────────────────────

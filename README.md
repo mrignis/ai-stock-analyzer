@@ -72,6 +72,19 @@ AI-powered Chrome extension for real-time stock & crypto analysis. **Completely 
 - **TradingView** — embedded interactive chart (iframe, no external script)
 - **Ollama web search + Wikipedia** — company background for the AI chat
 
+## 🔌 Worker API (public GET endpoints)
+
+Base URL: `https://stock-ai-analyzer.chelb-dev.workers.dev`. All take `?ticker=` (US like `GLW`, TSX like `ENB.TO`, or a company name like `INTEL`).
+
+| Endpoint | Returns |
+|---|---|
+| `/price` | live quote `{c, pc, dp, h, l, o, cur}` (Finnhub → Yahoo fallback) |
+| `/news` | recent company news `[{date, headline, source, url, summary}]` — optional `&days=1..30` (default 7), `&limit=1..30` (default 12). Finnhub, with Yahoo fallback for TSX/foreign |
+| `/analysts` | analyst opinion: latest buy/hold/sell counts + 4-month `trend`, `consensus` (1 = strong buy … 5 = sell), 12-month `priceTarget` (mean/median/high/low, upside %), latest `actions` (upgrades/downgrades/target changes by firm), `missing` |
+| `/research` | all-in-one: `price` + `analysts` + `news` + `calendar` (next earnings, dividend) |
+| `/calendar` | next earnings date, EPS estimate, ex-dividend date, dividend yield |
+| `/candle` | daily price history |
+
 ## 🔒 Privacy
 
 - All data (watchlist, portfolio, history, conversations) stored **locally** in `chrome.storage`
